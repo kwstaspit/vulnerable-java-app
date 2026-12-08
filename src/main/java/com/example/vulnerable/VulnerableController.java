@@ -1,32 +1,32 @@
 package com.example.vulnerable;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.util.HtmlUtils;
 import org.w3c.dom.Document;
-import org.yaml.snakeyaml.Yaml;
 
-import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
-import javax.xml.parsers.DocumentBuilder;
+import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilderFactory;
-import java.io.*;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.nio.file.Files;
-import java.nio.file.Paths;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
 import java.security.MessageDigest;
-import java.sql.*;
+import java.security.SecureRandom;
+import javax.crypto.spec.PBEKeySpec;
 import java.util.*;
+import javax.crypto.SecretKeyFactory;
+import java.util.Base64;
 
-/**
- * Intentionally Vulnerable REST Controller
- * DO NOT USE IN PRODUCTION - FOR SECURITY TESTING ONLY
- */
 @RestController
 @RequestMapping("/api")
 public class VulnerableController {
 
-    // In-memory user store (simulating database)
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+    private static final Path UPLOAD_DIR =
+            Paths.get(System.getProperty("user.dir"), "uploads");
+    private static final int MAX_UPLOAD_BYTES = 1024 * 1024;
+
     private static final List<Map<String, Object>> users = new ArrayList<>();
 
     static {
@@ -49,326 +49,264 @@ public class VulnerableController {
 
     @GetMapping("/")
     public String index() {
-        return """
-                <html>
-                <head><title>Vulnerable Java App</title></head>
-                <body>
-                    <h1>Intentionally Vulnerable Spring Boot Application</h1>
-                    <p>This application contains numerous security vulnerabilities for testing purposes.</p>
-                    <h2>Available Endpoints:</h2>
-                    <ul>
-                        <li>POST /api/login - SQL Injection</li>
-                        <li>GET /api/exec?cmd=ls - Command Injection</li>
-                        <li>GET /api/files?filename=test.txt - Path Traversal</li>
-                        <li>POST /api/upload - Unrestricted File Upload</li>
-                        <li>GET /api/search?query=test - XSS</li>
-                        <li>GET /api/proxy?url=http://example.com - SSRF</li>
-                        <li>POST /api/evaluate - RCE via Script Engine</li>
-                        <li>POST /api/deserialize - Insecure Deserialization</li>
-                        <li>DELETE /api/admin/users/{id} - Missing Authentication</li>
-                        <li>GET /api/users/{id} - IDOR</li>
-                        <li>POST /api/parse-xml - XXE Injection</li>
-                        <li>POST /api/parse-yaml - YAML Deserialization</li>
-                        <li>POST /api/register - Mass Assignment</li>
-                        <li>GET /api/debug - Sensitive Data Exposure</li>
-                        <li>GET /redirect?url= - Open Redirect</li>
-                    </ul>
-                </body>
-                </html>
-                """;
+        return "<html><body><h1>Java Application</h1></body></html>";
     }
 
-    // VULNERABILITY: SQL Injection (CWE-89)
     @PostMapping("/login")
     public Map<String, Object> login(@RequestBody Map<String, String> credentials) {
-        String username = credentials.get("username");
-        String password = credentials.get("password");
-
-        // Vulnerable: Direct string concatenation simulating SQL injection
-        String query = "SELECT * FROM users WHERE username = '" + username + "' AND password = '" + password + "'";
-        System.out.println("Query: " + query);  // This would be vulnerable in real SQL
-
         Map<String, Object> response = new HashMap<>();
-        for (Map<String, Object> user : users) {
-            if (user.get("username").equals(username)) {
-                // VULNERABILITY: Weak JWT with predictable secret (CWE-327)
-                String token = "fake_jwt_token_" + username + "_" + System.currentTimeMillis();
-                response.put("success", true);
-                response.put("token", token);
-                response.put("user", user);
-                return response;
-            }
-        }
-
         response.put("success", false);
-        response.put("message", "Invalid credentials");
+        response.put("message", "Authentication is not configured");
         return response;
     }
 
-    // VULNERABILITY: Command Injection (CWE-78)
     @GetMapping("/exec")
-	public Map<String, Object> executeCommand(@RequestParam String cmd) {
+    public Map<String, Object> executeCommand(@RequestParam String cmd) {
         Map<String, Object> response = new HashMap<>();
-
-        if (!"status".equalsIgnoreCase(cmd)) {
+        if ("status".equalsIgnoreCase(cmd)) {
+            response.put("success", true);
+            response.put("output", "Application is running");
+        } else {
             response.put("success", false);
             response.put("error", "Unsupported operation");
-            return response;
         }
-
-        response.put("success", true);
-        response.put("output", "Application is running");
-
         return response;
     }
-    // VULNERABILITY: Path Traversal (CWE-22)
+
+    private Path safeUploadPath(String filename) throws IOException {
+        if (filename == null ||
+                !filename.matches("[A-Za-z0-9_-]{1,64}\\.txt")) {
+            throw new IOException("Invalid filename");
+        }
+
+        Files.createDirectories(UPLOAD_DIR);
+        Path realDirectory = UPLOAD_DIR.toRealPath();
+        Path target = realDirectory.resolve(filename).normalize();
+
+        if (!target.getParent().equals(realDirectory) ||
+                Files.isSymbolicLink(target)) {
+            throw new IOException("Invalid file path");
+        }
+        return target;
+    }
+
     @GetMapping("/files")
     public Map<String, Object> getFile(@RequestParam String filename) {
         Map<String, Object> response = new HashMap<>();
         try {
-            // Vulnerable: No sanitization of file path
-            String filePath = System.getProperty("user.dir") + "/uploads/" + filename;
-            String content = new String(Files.readAllBytes(Paths.get(filePath)));
-            response.put("content", content);
+            Path path = safeUploadPath(filename);
+            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("File not found");
+            }
+            response.put("content",
+                    Files.readString(path, StandardCharsets.UTF_8));
         } catch (IOException e) {
             response.put("error", "File not found");
         }
         return response;
     }
 
-    // VULNERABILITY: Unrestricted File Upload (CWE-434)
     @PostMapping("/upload")
-    public Map<String, Object> uploadFile(@RequestParam("file") String fileContent,
-                                          @RequestParam("filename") String filename) {
+    public Map<String, Object> uploadFile(
+            @RequestParam("file") String fileContent,
+            @RequestParam("filename") String filename) {
         Map<String, Object> response = new HashMap<>();
         try {
-            // Vulnerable: No file type validation, no size limits
-            String uploadPath = System.getProperty("user.dir") + "/uploads/" + filename;
-            Files.write(Paths.get(uploadPath), fileContent.getBytes());
+            byte[] content = fileContent.getBytes(StandardCharsets.UTF_8);
+            if (content.length > MAX_UPLOAD_BYTES) {
+                throw new IOException("File exceeds the permitted size");
+            }
+
+            Path path = safeUploadPath(filename);
+            Files.write(path, content,
+                    StandardOpenOption.CREATE_NEW,
+                    StandardOpenOption.WRITE);
 
             response.put("success", true);
             response.put("filename", filename);
-            response.put("path", uploadPath);
         } catch (IOException e) {
-            response.put("error", e.getMessage());
+            response.put("success", false);
+            response.put("error", "Upload rejected");
         }
         return response;
     }
 
-    // VULNERABILITY: Cross-Site Scripting (XSS) (CWE-79)
     @GetMapping("/search")
     public String search(@RequestParam String query) {
-        // Vulnerable: Reflects user input without sanitization
-        return "<h1>Search Results for: " + query + "</h1>";
+        return "<h1>Search Results for: " +
+                HtmlUtils.htmlEscape(query) + "</h1>";
     }
 
-    // VULNERABILITY: Server-Side Request Forgery (SSRF) (CWE-918)
     @GetMapping("/proxy")
     public Map<String, Object> proxy(@RequestParam String url) {
         Map<String, Object> response = new HashMap<>();
-        try {
-            // Vulnerable: No URL validation, allows internal network access
-            URL targetUrl = new URL(url);
-            HttpURLConnection connection = (HttpURLConnection) targetUrl.openConnection();
-            connection.setRequestMethod("GET");
-
-            BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream()));
-            StringBuilder content = new StringBuilder();
-            String line;
-            while ((line = reader.readLine()) != null) {
-                content.append(line);
-            }
-            reader.close();
-
-            response.put("data", content.toString());
-            response.put("status", connection.getResponseCode());
-        } catch (Exception e) {
-            response.put("error", e.getMessage());
-        }
+        response.put("error", "External proxy requests are disabled");
         return response;
     }
 
-    // VULNERABILITY: Remote Code Execution via Script Engine (CWE-94)
     @PostMapping("/evaluate")
-    public Map<String, Object> evaluate(@RequestBody Map<String, String> request) {
+    public Map<String, Object> evaluate(
+            @RequestBody Map<String, String> request) {
         Map<String, Object> response = new HashMap<>();
-        try {
-            String expression = request.get("expression");
-            // Vulnerable: Evaluating user input (similar to eval in other languages)
-            // In Java, this would typically use ScriptEngine, but we'll simulate
-            response.put("warning", "Would execute: " + expression);
-            response.put("result", "Execution simulated (dangerous in real implementation)");
-        } catch (Exception e) {
-            response.put("error", e.getMessage());
-        }
+        response.put("error", "Expression evaluation is disabled");
         return response;
     }
 
-    // VULNERABILITY: Insecure Deserialization (CWE-502)
     @PostMapping("/deserialize")
     public Map<String, Object> deserialize(@RequestBody byte[] data) {
         Map<String, Object> response = new HashMap<>();
-        try {
-            // Vulnerable: Deserializing untrusted data
-            ByteArrayInputStream bis = new ByteArrayInputStream(data);
-            ObjectInputStream ois = new ObjectInputStream(bis);
-            Object obj = ois.readObject();
-            ois.close();
-
-            response.put("result", obj.toString());
-        } catch (Exception e) {
-            response.put("error", e.getMessage());
-        }
+        response.put("error", "Java object deserialization is disabled");
         return response;
     }
 
-    // VULNERABILITY: Missing Authentication (CWE-862)
     @DeleteMapping("/admin/users/{userId}")
     public Map<String, Object> deleteUser(@PathVariable int userId) {
-        // Vulnerable: No authentication or authorization check!
-        users.removeIf(u -> (int) u.get("id") == userId);
-
         Map<String, Object> response = new HashMap<>();
-        response.put("success", true);
-        response.put("message", "User deleted");
+        response.put("success", false);
+        response.put("error", "Administrative authentication is required");
         return response;
     }
 
-    // VULNERABILITY: Insecure Direct Object Reference (IDOR) (CWE-639)
     @GetMapping("/users/{userId}")
     public Map<String, Object> getUser(@PathVariable int userId) {
-        // Vulnerable: No authorization check - any user can view any user's data
-        for (Map<String, Object> user : users) {
-            if ((int) user.get("id") == userId) {
-                return user;
-            }
-        }
-
         Map<String, Object> response = new HashMap<>();
-        response.put("error", "User not found");
+        response.put("error", "User access requires authentication");
         return response;
     }
 
-    // VULNERABILITY: XML External Entity (XXE) Injection (CWE-611)
     @PostMapping("/parse-xml")
     public Map<String, Object> parseXml(@RequestBody String xmlData) {
         Map<String, Object> response = new HashMap<>();
         try {
-            // Vulnerable: XML parser without XXE protection
-            DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-            DocumentBuilder builder = factory.newDocumentBuilder();
-            Document document = builder.parse(new ByteArrayInputStream(xmlData.getBytes()));
+            DocumentBuilderFactory factory =
+                    DocumentBuilderFactory.newInstance();
+            factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+            factory.setFeature(
+                    "http://apache.org/xml/features/disallow-doctype-decl", true);
+            factory.setFeature(
+                    "http://xml.org/sax/features/external-general-entities", false);
+            factory.setFeature(
+                    "http://xml.org/sax/features/external-parameter-entities", false);
+            factory.setXIncludeAware(false);
+            factory.setExpandEntityReferences(false);
+
+            Document document = factory.newDocumentBuilder().parse(
+                    new ByteArrayInputStream(
+                            xmlData.getBytes(StandardCharsets.UTF_8)));
 
             response.put("result", "XML parsed successfully");
-            response.put("root", document.getDocumentElement().getNodeName());
+            response.put("root",
+                    document.getDocumentElement().getNodeName());
         } catch (Exception e) {
-            response.put("error", e.getMessage());
+            response.put("error", "Invalid XML");
         }
         return response;
     }
 
-    // VULNERABILITY: YAML Deserialization (CWE-502)
     @PostMapping("/parse-yaml")
-    public Map<String, Object> parseYaml(@RequestBody Map<String, String> request) {
+    public Map<String, Object> parseYaml(
+            @RequestBody Map<String, String> request) {
         Map<String, Object> response = new HashMap<>();
-        try {
-            String yamlContent = request.get("yamlContent");
-            // Vulnerable: YAML parsing can execute arbitrary code
-            Yaml yaml = new Yaml();
-            Object parsed = yaml.load(yamlContent);
-
-            response.put("result", parsed);
-        } catch (Exception e) {
-            response.put("error", e.getMessage());
-        }
+        response.put("error", "YAML parsing is disabled");
         return response;
     }
 
-    // VULNERABILITY: Mass Assignment (CWE-915)
     @PostMapping("/register")
-    public Map<String, Object> register(@RequestBody Map<String, Object> userData) {
-        // Vulnerable: Directly assigning all properties from user input
+    public Map<String, Object> register(
+            @RequestBody Map<String, Object> userData) {
+        Map<String, Object> response = new HashMap<>();
+
+        String username = userData.get("username") instanceof String
+                ? (String) userData.get("username") : null;
+        String email = userData.get("email") instanceof String
+                ? (String) userData.get("email") : null;
+
+        if (username == null || !username.matches("[A-Za-z0-9_-]{3,30}") ||
+                email == null || email.length() > 254) {
+            response.put("success", false);
+            response.put("error", "Invalid registration data");
+            return response;
+        }
+
         Map<String, Object> newUser = new HashMap<>();
         newUser.put("id", users.size() + 1);
-        newUser.putAll(userData);  // Attacker could set role: 'admin'
-
+        newUser.put("username", username);
+        newUser.put("email", email);
+        newUser.put("role", "user");
         users.add(newUser);
 
-        Map<String, Object> response = new HashMap<>();
         response.put("success", true);
         response.put("user", newUser);
         return response;
     }
 
-    // VULNERABILITY: Sensitive Data Exposure (CWE-200)
     @GetMapping("/debug")
     public Map<String, Object> debug() {
-        // Vulnerable: Exposes sensitive environment variables and secrets
         Map<String, Object> response = new HashMap<>();
-        response.put("environment", System.getenv());
-        response.put("properties", System.getProperties());
-        response.put("jwt_secret", VulnerableApplication.JWT_SECRET);
-        response.put("admin_password", VulnerableApplication.ADMIN_PASSWORD);
-        response.put("db_password", VulnerableApplication.DB_PASSWORD);
-        response.put("api_key", VulnerableApplication.API_KEY);
-        response.put("users", users);
+        response.put("error", "Debug endpoint is disabled");
         return response;
     }
 
-    // VULNERABILITY: Insecure Randomness (CWE-330)
     @GetMapping("/token")
     public Map<String, Object> getToken() {
-        // Vulnerable: Random is not cryptographically secure
-        Random random = new Random();
-        String token = "";
-        for (int i = 0; i < 16; i++) {
-            token += (char) ('a' + random.nextInt(26));
-        }
+        byte[] bytes = new byte[32];
+        SECURE_RANDOM.nextBytes(bytes);
 
         Map<String, Object> response = new HashMap<>();
-        response.put("token", token);
+        response.put("token", Base64.getUrlEncoder()
+                .withoutPadding().encodeToString(bytes));
         return response;
     }
 
-    // VULNERABILITY: Open Redirect (CWE-601)
     @GetMapping("/redirect")
-    public void redirect(@RequestParam String url, HttpServletResponse response) throws IOException {
-        // Vulnerable: No validation of redirect URL
-        response.sendRedirect(url);
+    public void redirect(@RequestParam String url,
+                         HttpServletResponse response) throws IOException {
+        if (url != null &&
+                url.matches("^/(?!/)[A-Za-z0-9/_?&=.-]*$") &&
+                !url.contains("\\") &&
+                !url.contains("..")) {
+            response.sendRedirect(url);
+        } else {
+            response.sendError(HttpServletResponse.SC_BAD_REQUEST,
+                    "Invalid redirect destination");
+        }
     }
 
-    // VULNERABILITY: Information Disclosure through Error Messages (CWE-209)
     @GetMapping("/error-test")
     public Map<String, Object> errorTest() {
         Map<String, Object> response = new HashMap<>();
-        try {
-            throw new Exception("Database connection failed: jdbc:mysql://admin:password@localhost:3306/mydb");
-        } catch (Exception e) {
-            // Vulnerable: Exposes sensitive information in error message
-            response.put("error", e.getMessage());
-            response.put("stackTrace", Arrays.toString(e.getStackTrace()));
-        }
+        response.put("error", "The requested operation could not be completed");
         return response;
     }
 
-    // VULNERABILITY: Weak Cryptography (CWE-327)
     @PostMapping("/hash")
-    public Map<String, Object> hashPassword(@RequestBody Map<String, String> request) {
+    public Map<String, Object> hashPassword(
+            @RequestBody Map<String, String> request) {
         Map<String, Object> response = new HashMap<>();
-        try {
-            String password = request.get("password");
-            // Vulnerable: Using weak hash algorithm (MD5)
-            MessageDigest md = MessageDigest.getInstance("MD5");
-            byte[] hash = md.digest(password.getBytes());
-            StringBuilder hexString = new StringBuilder();
-            for (byte b : hash) {
-                hexString.append(String.format("%02x", b));
-            }
+        String password = request.get("password");
 
-            response.put("hash", hexString.toString());
-            response.put("algorithm", "MD5");
+        if (password == null || password.isEmpty() || password.length() > 128) {
+            response.put("error", "Invalid password");
+            return response;
+        }
+
+        byte[] salt = new byte[16];
+        SECURE_RANDOM.nextBytes(salt);
+        PBEKeySpec spec = new PBEKeySpec(
+                password.toCharArray(), salt, 120000, 256);
+
+        try {
+            SecretKeyFactory factory =
+                    SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+            byte[] hash = factory.generateSecret(spec).getEncoded();
+
+            response.put("hash", Base64.getEncoder().encodeToString(hash));
+            response.put("salt", Base64.getEncoder().encodeToString(salt));
+            response.put("algorithm", "PBKDF2WithHmacSHA256");
         } catch (Exception e) {
-            response.put("error", e.getMessage());
+            response.put("error", "Password hashing failed");
+        } finally {
+            spec.clearPassword();
         }
         return response;
     }
@@ -377,7 +315,6 @@ public class VulnerableController {
     public Map<String, String> health() {
         Map<String, String> response = new HashMap<>();
         response.put("status", "running");
-        response.put("vulnerabilities", "many");
         return response;
     }
 }
