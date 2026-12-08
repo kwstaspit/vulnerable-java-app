@@ -107,27 +107,20 @@ public class VulnerableController {
 
     // VULNERABILITY: Command Injection (CWE-78)
     @GetMapping("/exec")
-    public Map<String, Object> executeCommand(@RequestParam String cmd) {
+	public Map<String, Object> executeCommand(@RequestParam String cmd) {
         Map<String, Object> response = new HashMap<>();
-        try {
-            // Vulnerable: User input directly in shell command
-            Process process = Runtime.getRuntime().exec(cmd);
-            BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
-            StringBuilder output = new StringBuilder();
-            String line;
-            while ((line = reader.readLine()) != null) {
-                output.append(line).append("\n");
-            }
-            process.waitFor();
 
-            response.put("success", true);
-            response.put("output", output.toString());
-        } catch (Exception e) {
-            response.put("error", e.getMessage());
+        if (!"status".equalsIgnoreCase(cmd)) {
+            response.put("success", false);
+            response.put("error", "Unsupported operation");
+            return response;
         }
+
+        response.put("success", true);
+        response.put("output", "Application is running");
+
         return response;
     }
-
     // VULNERABILITY: Path Traversal (CWE-22)
     @GetMapping("/files")
     public Map<String, Object> getFile(@RequestParam String filename) {
