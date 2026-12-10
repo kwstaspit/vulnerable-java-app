@@ -197,7 +197,7 @@ public class VulnerableController {
             response.put("result", "XML parsed successfully");
             response.put("root",
                     document.getDocumentElement().getNodeName());
-        } catch (Exception e) {
+        } catch (javax.xml.parsers.ParserConfigurationException | org.xml.sax.SAXException | java.io.IOException e) {
             response.put("error", "Invalid XML");
         }
         return response;
@@ -303,7 +303,7 @@ public class VulnerableController {
             response.put("hash", Base64.getEncoder().encodeToString(hash));
             response.put("salt", Base64.getEncoder().encodeToString(salt));
             response.put("algorithm", "PBKDF2WithHmacSHA256");
-        } catch (Exception e) {
+        } catch (java.security.NoSuchAlgorithmException | java.security.spec.InvalidKeySpecException e) {
             response.put("error", "Password hashing failed");
         } finally {
             spec.clearPassword();
